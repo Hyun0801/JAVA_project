@@ -1,233 +1,653 @@
-package GUI;
+package gui;
+
+import api.LLMParser;
+import api.SubscriptionTextParser;
+import database.SubscriptionDAO;
+import util.DateInputUtil;
+import util.InputParseException;
+import util.InvalidDateException;
 
 import javax.swing.*;
-import javax.swing.table.DefaultTableCellRenderer;  //데이터 행, 열, 값을 관리하는 클래스
-import javax.swing.table.DefaultTableModel; // 표안의 셀이 화면에 어떻게 보일지 설정하는 클래스
+import javax.swing.border.Border;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
+import javax.swing.table.DefaultTableModel;
 import java.awt.*;
+import java.awt.datatransfer.StringSelection;
 import java.awt.event.*;
+import java.net.URI;
 import java.time.LocalDate;
-import java.time.YearMonth;  // 특정 연도와 월 정보만을 다룸
-import java.time.format.DateTimeParseException; // 날짜와 사간이 형식이 맞지 않으면 발생하는 예외 
+import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import discord.DiscordWebhook;
 
 public class MainFrame extends JFrame {
-	JTextField nameField = new JTextField(10);     // 서비스명
-	JTextField dateField = new JTextField(10);     // 종료/결제일
-	JTextField amountField = new JTextField(7);    // 월 요금
-	DefaultTableModel listModel;                   // 표의 데이터
-	JTable listTable; 
-	
-	DefaultTableModel spendModel;
-	JTable spendTable;
-	int SPEND_MONTHS = 6;
-	
-	public MainFrame() {
-		Container ct = getContentPane();
-		JPanel mp = new JPanel();
-		JPanel sp = new JPanel();
-		
-		setTitle("구독 서비스 결제 및 무료 체험 마감 알림");
-		setSize(900, 620);
-		
-		JTabbedPane tabs = new JTabbedPane(); 
-		tabs.addTab("구독 관리", ManagerPanel());
-		tabs.addTab("월별 지출", SpendPanel());
-		
-		ct.add(tabs);
-		setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-		setVisible(true);
-	}
-	
-	private JPanel ManagerPanel() {
-		JPanel mp = new JPanel(new BorderLayout(8, 8));
-		
-		JPanel form = new JPanel(new FlowLayout(FlowLayout.LEFT));
-		form.setBorder(BorderFactory.createTitledBorder("구독 정보 입력"));
-		form.add(new JLabel("서비스명"));
-		form.add(nameField);
-		form.add(new JLabel("종료/결제일(yyyy-MM-dd)"));
-		form.add(dateField);
-		form.add(new JLabel("월 요금(원)"));
-		form.add(amountField);
-        
-		// 가운데: 구독 목록 표
-		String[] columns = {"서비스명", "종료/결제일", "남은 일수", "월 요금(원)"};
-		listModel = new DefaultTableModel(columns, 0);
-		listTable = new JTable(listModel);
-		listTable.setRowHeight(26);
-		
-		JButton sB = new JButton("저장");
+    private static final long serialVersionUID = 1L;
+
+    // AI 자연어 자동 등록 컴포넌트
+    JTextField aiInputField = new JTextField(38);
+    JButton aiRegisterBtn = new JButton("AI 자동 등록");
+
+    // 직접 입력 컴포넌트
+    JTextField nameField = new JTextField(10);     // 서비스명
+    JTextField dateField = new JTextField(10);     // 종료/결제일
+    JTextField amountField = new JTextField(7);    // 월 요금
+
+    // 입력란 바로 아래 오류 안내 라벨 (존재하지 않는 날짜 등)
+    JLabel aiErrorLabel = new JLabel(" ");
+    JLabel dateErrorLabel = new JLabel(" ");
+    Border defaultDateBorder;
+    Border defaultAiBorder;
+
+    // 표의 각 행에 대응하는 DB 고유 id (같은 서비스명/종료일이어도 선택한 행만 삭제하기 위함)
+    private final List<Integer> rowIds = new ArrayList<>();
+
+    // 구독 목록 표 (셀 직접 수정 방지)
+    String[] columns = {"서비스명", "종료일", "남은 일수", "월 요금(원)"};
+    public DefaultTableModel listModel = new DefaultTableModel(columns, 0) {
+        @Override
+        public boolean isCellEditable(int row, int col) {
+            return false;
+        }
+    };
+    public JTable listTable = new JTable(listModel);
+
+    // 월별 지출 표
+    public DefaultTableModel spendModel;
+    public JTable spendTable;
+    int SPEND_MONTHS = 6;
+
+    // 알림 표
+    public DefaultTableModel notiModel;
+    public JTable notiTable;
+    int END_DAYS = 31;
+
+    public MainFrame() {
+        Container ct = getContentPane();
+        setTitle("구독 서비스 결제 및 무료 체험 마감 알림");
+        setSize(900, 660);
+
+        // 월 요금 입력칸: 숫자 및 백스페이스/삭제 키만 허용
+        amountField.addKeyListener(new KeyAdapter() {
+            @Override
+            public void keyTyped(KeyEvent e) {
+                char c = e.getKeyChar();
+                if (!Character.isDigit(c) && c != KeyEvent.VK_BACK_SPACE && c != KeyEvent.VK_DELETE) {
+                    e.consume();
+                }
+            }
+        });
+
+        // 탭 구성
+        JTabbedPane tabs = new JTabbedPane();
+        tabs.addTab("구독 관리", ManagerPanel());
+        tabs.addTab("월별 지출", SpendPanel());
+        tabs.addTab("알림", NotificationPanel());
+        tabs.addTab("알림 설정", SettingsPanel());
+
+        // 디스코드 챗봇이나 AI 등록으로 DB가 바뀌면 Swing 표를 즉시 자동 갱신
+        LLMParser.setOnDataUpdated(() -> SwingUtilities.invokeLater(this::loadDataFromDB));
+
+        // 초기 DB 데이터 불러오기 (목록 + 지출 + 알림 일괄 갱신)
+        loadDataFromDB();
+
+        // 1분(60,000ms)마다 날짜(남은 일수), 월별 지출, 알림 표 자동 새로고침
+        new javax.swing.Timer(60000, e -> refreshDays()).start();
+
+        ct.add(tabs);
+        setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        setLocationRelativeTo(null);
+        setVisible(true);
+    }
+
+    // DB에서 전체 구독 목록을 불러와 모든 탭(관리/지출/알림) 갱신
+    public void loadDataFromDB() {
+        listModel.setRowCount(0);
+        rowIds.clear();
+        List<String[]> dbData = SubscriptionDAO.getAllSubscriptions();
+        for (String[] sub : dbData) {
+            try {
+                String name = sub[0];
+                String dateText = sub[1].trim();
+                int amount = Integer.parseInt(sub[2].trim());
+
+                int daysLeft = (int) ChronoUnit.DAYS.between(LocalDate.now(), LocalDate.parse(dateText));
+                int id = Integer.parseInt(sub[4]);
+                listModel.addRow(new Object[]{name, dateText, daysLeft, amount});
+                rowIds.add(id);
+            } catch (Exception e) {
+                System.err.println("잘못된 DB 행을 건너뜁니다: " + e.getMessage());
+            }
+        }
+        refreshSpending();
+        refreshNotifications();
+    }
+
+    // [탭 1] 구독 관리 패널
+    private JPanel ManagerPanel() {
+        JPanel mp = new JPanel(new BorderLayout(8, 8));
+
+        // 1. AI 자연어 자동 등록 영역
+        JPanel aiForm = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        aiForm.setBorder(BorderFactory.createTitledBorder("AI 자연어 자동 등록 (예: 넷플릭스 프리미엄 17,000원 다음 달 5일 결제)"));
+        aiForm.add(aiInputField);
+        aiForm.add(aiRegisterBtn);
+
+        aiRegisterBtn.addActionListener(e -> registerWithAI());
+        aiInputField.addActionListener(e -> registerWithAI()); // 엔터키로 바로 실행
+
+        // 입력 중 '2월 30일'처럼 존재하지 않는 날짜가 있으면 입력란 바로 아래에 즉시 안내
+        aiErrorLabel.setForeground(Color.RED);
+        defaultAiBorder = aiInputField.getBorder();
+        aiInputField.getDocument().addDocumentListener(new SimpleDocListener(this::checkAiInputLive));
+
+        // 2. 직접 입력 영역
+        JPanel form = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        form.setBorder(BorderFactory.createTitledBorder("구독 정보 직접 입력"));
+        form.add(new JLabel("서비스명"));
+        form.add(nameField);
+        form.add(new JLabel("종료일(yyyy-MM-dd 또는 yyyyMMdd)"));
+        form.add(dateField);
+        form.add(new JLabel("월 요금(원)"));
+        form.add(amountField);
+
+        // 종료일 입력란: 입력 즉시 존재하지 않는 날짜 검사, 입력칸을 벗어나면 yyyyMMdd → yyyy-MM-dd 자동 변환
+        dateErrorLabel.setForeground(Color.RED);
+        defaultDateBorder = dateField.getBorder();
+        dateField.getDocument().addDocumentListener(new SimpleDocListener(this::checkDateFieldLive));
+        dateField.addFocusListener(new FocusAdapter() {
+            @Override
+            public void focusLost(FocusEvent e) {
+                normalizeDateField();
+            }
+        });
+
+        listTable.setRowHeight(26);
+
+        // 버튼 구성 및 이벤트 연결
+        JButton sB = new JButton("저장");
         JButton dB = new JButton("삭제");
         JButton cB = new JButton("새로 입력");
         JButton rB = new JButton("새로고침");
-		// 버튼을 눌렀을 때 할 일 연결
-        sB.addActionListener(new ActionListener() {
-			@Override
-			public void actionPerformed(ActionEvent e) {
-				saveSubscription();
-			}
-		});
- 
-		dB.addActionListener(new ActionListener() {
-			@Override
-			public void actionPerformed(ActionEvent e) {
-				deleteSubscription();
-			}
-		});
- 
-		cB.addActionListener(new ActionListener() {
-			@Override
-			public void actionPerformed(ActionEvent e) {
-				clearForm();
-			}
-		});
- 
-		rB.addActionListener(new ActionListener() {
-			@Override
-			public void actionPerformed(ActionEvent e) {
-				refreshDays();
-			}
-		});
-        
+
+        sB.addActionListener(e -> saveSubscription());
+        dB.addActionListener(e -> deleteSubscription());
+        cB.addActionListener(e -> clearForm());
+        rB.addActionListener(e -> refreshDays());
+
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
         buttons.add(rB);
         buttons.add(cB);
         buttons.add(dB);
         buttons.add(sB);
-        
-        JPanel topPanel = new JPanel(new BorderLayout());
-        topPanel.add(form, BorderLayout.NORTH);     
+
+        JPanel aiWrapper = new JPanel(new BorderLayout(0, 0));
+        aiWrapper.add(aiForm, BorderLayout.CENTER);
+        aiWrapper.add(aiErrorLabel, BorderLayout.SOUTH);
+
+        JPanel formWrapper = new JPanel(new BorderLayout(0, 0));
+        formWrapper.add(form, BorderLayout.CENTER);
+        formWrapper.add(dateErrorLabel, BorderLayout.SOUTH);
+
+        JPanel topPanel = new JPanel(new BorderLayout(4, 4));
+        topPanel.add(aiWrapper, BorderLayout.NORTH);
+        topPanel.add(formWrapper, BorderLayout.CENTER);
         topPanel.add(buttons, BorderLayout.SOUTH);
-        
+
         mp.add(topPanel, BorderLayout.NORTH);
         mp.add(new JScrollPane(listTable), BorderLayout.CENTER);
         return mp;
-	}
-	
-	private JPanel SpendPanel() {
-		JPanel sp = new JPanel(new BorderLayout(8, 8));
- 
-		// 위쪽 안내 문구
-		sp.add(new JLabel("※ 등록된 모든 구독이 매달 월 요금만큼 결제되는 것으로 계산합니다."),
-				BorderLayout.NORTH);
- 
-		// 표 만들기 (열 제목과 내용은 refreshSpending()이 채움)
-		spendModel = new DefaultTableModel();
-		spendTable = new JTable(spendModel);
- 
-		sp.add(new JScrollPane(spendTable), BorderLayout.CENTER);
- 
-		refreshSpending();   // 처음 한 번 채우기
-		return sp;
-	}
-	
-	// 구독 목록 표를 읽어서 월별 지출 표를 다시 만든다
-	private void refreshSpending() {
-		YearMonth start = YearMonth.now();   // 이번 달
+    }
 
-		// 1. 열 제목: 서비스 | 2026-11 | 2026-12 | ...
-		String[] cols = new String[SPEND_MONTHS + 1];
-		cols[0] = "서비스";
-		for (int i = 0; i < SPEND_MONTHS; i++) {
-			cols[i + 1] = start.plusMonths(i).toString();   
-		}
-		spendModel.setColumnIdentifiers(cols);
-		spendModel.setRowCount(0);   // 기존 내용 비우기
+    // 백그라운드 스레드에서 LLM API 호출 (화면 멈춤 방지)
+    private void registerWithAI() {
+        String text = aiInputField.getText().trim();
+        if (text.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "등록할 구독 문장을 입력하세요.\n예: 넷플릭스 프리미엄 17,000원 다음 달 5일 결제");
+            return;
+        }
 
-		// 2. 서비스마다 한 줄씩 추가
-		for (int r = 0; r < listModel.getRowCount(); r++) {
-			String name = (String) listModel.getValueAt(r, 0);     // 1번째 칸 = 서비스명
-			int amount = (Integer) listModel.getValueAt(r, 3);     // 4번째 칸 = 월 요금
+        // 존재하지 않는 날짜가 들어 있으면 서버(LLM) 호출 없이 바로 오류 안내 후 등록 중단
+        String dateError = SubscriptionTextParser.findInvalidDateMessage(text, LocalDate.now());
+        if (dateError != null) {
+            checkAiInputLive();
+            JOptionPane.showMessageDialog(this, dateError + "\n날짜를 확인한 뒤 다시 입력해 주세요. (구독은 등록되지 않았습니다)",
+                    "날짜 오류", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
 
-			Object[] row = new Object[SPEND_MONTHS + 1];
-			row[0] = name;
-			for (int i = 0; i < SPEND_MONTHS; i++) {
-				row[i + 1] = String.format("%,d원", amount);
-			}
-			spendModel.addRow(row);
-		}
-	}
-	
-	private void saveSubscription() {
-		// 1. 입력값 읽기
-		String name = nameField.getText().trim();
-		String dateText = dateField.getText().trim();
-		String amountText = amountField.getText().trim();
- 
-		// 2. 서비스명이 비었는지 검사
-		if (name.isEmpty()) {
-			JOptionPane.showMessageDialog(this, "서비스명을 입력하세요.");
-			return;
-		}
- 
-		// 3. 날짜 검사 (형식이 틀리면 안내 후 종료)
-		LocalDate date;
-		try {
-			date = LocalDate.parse(dateText);
-		} catch (DateTimeParseException e) {
-			JOptionPane.showMessageDialog(this, "날짜를 2026-11-30 형식으로 입력하세요.");
-			return;
-		}
- 
-		// 4. 월 요금 검사 (숫자가 아니면 안내 후 종료)
-		int amount;
-		try {
-			amount = Integer.parseInt(amountText.replace(",", ""));
-		} catch (NumberFormatException e) {
-			JOptionPane.showMessageDialog(this, "월 요금은 숫자로 입력하세요.");
-			return;
-		}
- 
-		// 5. 오늘부터 종료일까지 남은 일수 계산
-		int daysLeft = (int) ChronoUnit.DAYS.between(LocalDate.now(), date);
- 
-		// 6. 표에 한 줄 추가
-		listModel.addRow(new Object[]{name, date.toString(), daysLeft, amount});
- 
-		// TODO: DB 담당자 연결 지점 → 여기서 DB에 저장하는 메서드 호출
- 
-		// 7. 입력칸 비우기
-		clearForm();
-		refreshSpending();
-	}
- 
-	// [삭제] 표에서 선택한 줄 삭제
-	private void deleteSubscription() {
-		int row = listTable.getSelectedRow();   // 선택한 줄 번호 (선택 안 했으면 -1)
-		if (row == -1) {
-			JOptionPane.showMessageDialog(this, "삭제할 줄을 먼저 선택하세요.");
-			return;
-		}
- 
-		int answer = JOptionPane.showConfirmDialog(this, "선택한 구독을 삭제할까요?",
-				"삭제 확인", JOptionPane.YES_NO_OPTION);
-		if (answer != JOptionPane.YES_OPTION) {
-			return;
-		}
- 
-		listModel.removeRow(row);
- 
-		
-	}
- 
-	// [새로 입력] 입력칸을 모두 비우고 표 선택 해제
-	private void clearForm() {
-		nameField.setText("");
-		dateField.setText("");
-		amountField.setText("");
-		listTable.clearSelection();
-	}
- 
-	// [새로고침] 표에 있는 모든 줄의 남은 일수를 오늘 기준으로 다시 계산
-	private void refreshDays() {
-		for (int i = 0; i < listModel.getRowCount(); i++) {
-			String dateText = (String) listModel.getValueAt(i, 1);   // 2번째 칸 = 종료/결제일
-			LocalDate date = LocalDate.parse(dateText);
-			int daysLeft = (int) ChronoUnit.DAYS.between(LocalDate.now(), date);
-			listModel.setValueAt(daysLeft, i, 2);                    // 3번째 칸 = 남은 일수
-		}
- 
-		refreshSpending();
-	}
+        aiRegisterBtn.setEnabled(false);
+        aiRegisterBtn.setText("분석 중...");
+
+        new Thread(() -> {
+            String resultMsg = LLMParser.parseAndSave(text);
+            SwingUtilities.invokeLater(() -> {
+                aiRegisterBtn.setEnabled(true);
+                aiRegisterBtn.setText("AI 자동 등록");
+                if (resultMsg.startsWith("✅")) {
+                    aiInputField.setText("");
+                }
+                showWrappedMessage("AI 자동 등록 결과", resultMsg);
+            });
+        }).start();
+    }
+
+    // 긴 URL이 있어도 창 크기를 420px 이하로 고정하고, 링크 열기/복사 버튼을 제공하는 팝업
+    private void showWrappedMessage(String title, String message) {
+        String safeMsg = (message == null) ? "" : message;
+        String extractedUrl = null;
+        String displayMsg = safeMsg;
+
+        Matcher m = Pattern.compile("(https?://[^\\s]+)").matcher(safeMsg);
+        if (m.find()) {
+            extractedUrl = m.group(1);
+            // 긴 주소 줄은 본문에서 빼고 아래 전용 칸에 깔끔하게 표시
+            displayMsg = safeMsg.replaceAll("(?m)^.*해지\\s*링크.*\\R?", "").trim();
+            if (displayMsg.contains(extractedUrl)) {
+                displayMsg = displayMsg.replace(extractedUrl, "").trim();
+            }
+        }
+
+        JTextArea textArea = new JTextArea(displayMsg);
+        textArea.setEditable(false);
+        textArea.setOpaque(false);
+        textArea.setLineWrap(true);
+        textArea.setWrapStyleWord(true);
+        Font font = UIManager.getFont("OptionPane.messageFont");
+        if (font != null) {
+            textArea.setFont(font);
+        }
+
+        JScrollPane textScroll = new JScrollPane(textArea);
+        textScroll.setBorder(null);
+        textScroll.setOpaque(false);
+        textScroll.getViewport().setOpaque(false);
+        textScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+        textScroll.setPreferredSize(new Dimension(300, 95));
+
+        JPanel panel = new JPanel(new BorderLayout(0, 8));
+        panel.setOpaque(false);
+        panel.add(textScroll, BorderLayout.CENTER);
+
+        // 해지 링크가 있을 때: 고정 폭 입력칸 + 열기/복사 버튼
+        if (extractedUrl != null) {
+            final String finalUrl = extractedUrl;
+
+            JTextField urlField = new JTextField(22);
+            urlField.setText(finalUrl);
+            urlField.setEditable(false);
+            urlField.setCaretPosition(0);
+            urlField.setPreferredSize(new Dimension(300, 26));
+
+            JButton openBtn = new JButton("해지 링크 열기");
+            openBtn.addActionListener(e -> {
+                try {
+                    if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                        Desktop.getDesktop().browse(new URI(finalUrl));
+                    }
+                } catch (Exception ex) {
+                    JOptionPane.showMessageDialog(this, "브라우저를 열 수 없습니다.\n" + ex.getMessage());
+                }
+            });
+
+            JButton copyBtn = new JButton("링크 복사");
+            copyBtn.addActionListener(e -> {
+                Toolkit.getDefaultToolkit().getSystemClipboard()
+                        .setContents(new StringSelection(finalUrl), null);
+                copyBtn.setText("복사 완료!");
+            });
+
+            JPanel btnRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+            btnRow.setOpaque(false);
+            btnRow.add(openBtn);
+            btnRow.add(copyBtn);
+
+            JPanel linkBox = new JPanel(new BorderLayout(0, 6));
+            linkBox.setOpaque(false);
+            linkBox.add(new JLabel("해지 링크:"), BorderLayout.NORTH);
+            linkBox.add(urlField, BorderLayout.CENTER);
+            linkBox.add(btnRow, BorderLayout.SOUTH);
+
+            panel.add(linkBox, BorderLayout.SOUTH);
+        }
+
+        JOptionPane optionPane = new JOptionPane(panel, JOptionPane.INFORMATION_MESSAGE);
+        JDialog dialog = optionPane.createDialog(this, title);
+        dialog.pack();
+        if (dialog.getWidth() > 420) {
+            dialog.setSize(420, dialog.getHeight());
+        }
+        dialog.setLocationRelativeTo(this);
+        dialog.setVisible(true);
+        dialog.dispose();
+    }
+
+    // [탭 2] 월별 지출 패널
+    private JPanel SpendPanel() {
+        JPanel sp = new JPanel(new BorderLayout(8, 8));
+        sp.add(new JLabel("※ 등록된 모든 구독이 매달 월 요금만큼 결제되는 것으로 계산합니다."), BorderLayout.NORTH);
+
+        spendModel = new DefaultTableModel() {
+            @Override
+            public boolean isCellEditable(int row, int col) {
+                return false;
+            }
+        };
+        spendTable = new JTable(spendModel);
+        spendTable.getTableHeader().setReorderingAllowed(false);
+        sp.add(new JScrollPane(spendTable), BorderLayout.CENTER);
+
+        return sp;
+    }
+
+    // [탭 3] 알림 패널
+    private JPanel NotificationPanel() {
+        JPanel np = new JPanel(new BorderLayout(8, 8));
+
+        String[] notiColumns = {"서비스명", "종료일", "남은 일수", "알림"};
+        notiModel = new DefaultTableModel(notiColumns, 0) {
+            @Override
+            public boolean isCellEditable(int row, int col) {
+                return false;
+            }
+        };
+        notiTable = new JTable(notiModel);
+
+        np.add(new JScrollPane(notiTable), BorderLayout.CENTER);
+        return np;
+    }
+
+    // 알림 표 갱신 (D-Day ~ D-31 오름차순 표시)
+    public void refreshNotifications() {
+        if (notiModel == null || listModel == null) return;
+        notiModel.setRowCount(0);
+
+        for (int day = 0; day <= END_DAYS; day++) {
+            for (int r = 0; r < listModel.getRowCount(); r++) {
+                try {
+                    String name = listModel.getValueAt(r, 0).toString();
+                    String dateText = listModel.getValueAt(r, 1).toString();
+
+                    LocalDate date = LocalDate.parse(dateText);
+                    int daysLeft = (int) ChronoUnit.DAYS.between(LocalDate.now(), date);
+
+                    if (daysLeft == day) {
+                        String dday = (day == 0) ? "D-Day" : "D-" + day;
+                        String message = (day == 0) ? "오늘 종료/결제될 예정입니다." : day + "일 후 종료/결제될 예정입니다.";
+                        notiModel.addRow(new Object[]{name, dateText, dday, message});
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    // 월별 지출 표 갱신 (서비스별 결제 예정일 + 향후 6개월 금액 + 하단 총합계 행)
+    public void refreshSpending() {
+        if (spendModel == null || listModel == null) return;
+        YearMonth start = YearMonth.now();
+
+        // [0]=서비스, [1]=결제 예정일, [2..]=월별 금액
+        String[] cols = new String[SPEND_MONTHS + 2];
+        cols[0] = "서비스";
+        cols[1] = "결제 예정일";
+        for (int i = 0; i < SPEND_MONTHS; i++) {
+            cols[i + 2] = start.plusMonths(i).toString();
+        }
+        spendModel.setColumnIdentifiers(cols);
+        spendModel.setRowCount(0);
+
+        int monthlyTotal = 0;
+        for (int r = 0; r < listModel.getRowCount(); r++) {
+            String name = listModel.getValueAt(r, 0).toString();
+            String dateText = listModel.getValueAt(r, 1).toString();
+            int amount = Integer.parseInt(listModel.getValueAt(r, 3).toString());
+            monthlyTotal += amount;
+
+            Object[] row = new Object[SPEND_MONTHS + 2];
+            row[0] = name;
+            row[1] = formatDueDate(dateText);
+            for (int i = 0; i < SPEND_MONTHS; i++) {
+                row[i + 2] = String.format("%,d원", amount);
+            }
+            spendModel.addRow(row);
+        }
+
+        if (listModel.getRowCount() > 0) {
+            Object[] totalRow = new Object[SPEND_MONTHS + 2];
+            totalRow[0] = "월별 총 지출 합계";
+            totalRow[1] = "";
+            for (int i = 0; i < SPEND_MONTHS; i++) {
+                totalRow[i + 2] = String.format("%,d원", monthlyTotal);
+            }
+            spendModel.addRow(totalRow);
+        }
+    }
+
+    // "2026-12-05" → "2026-12-05 (매월 5일)"  (며칠에 결제되는지 한눈에 확인)
+    private String formatDueDate(String dateText) {
+        try {
+            LocalDate d = LocalDate.parse(dateText.trim());
+            return d + " (매월 " + d.getDayOfMonth() + "일)";
+        } catch (Exception e) {
+            return dateText;
+        }
+    }
+
+    // ---- 입력란 실시간 검사 ----------------------------------------------------------------------
+
+    // AI 입력란: 문장 속 날짜가 달력에 없으면(2월 30일 등) 빨간 안내 표시
+    private void checkAiInputLive() {
+        String msg = SubscriptionTextParser.findInvalidDateMessage(aiInputField.getText(), LocalDate.now());
+        if (msg == null) {
+            aiErrorLabel.setText(" ");
+            aiInputField.setBorder(defaultAiBorder);
+        } else {
+            aiErrorLabel.setText("⚠ " + msg);
+            aiInputField.setBorder(BorderFactory.createLineBorder(Color.RED));
+        }
+    }
+
+    // 종료일 입력란: 존재하지 않는 날짜(20260230, 2026-02-30)는 입력 즉시 안내 (형식이 덜 완성된 입력은 방해하지 않음)
+    private void checkDateFieldLive() {
+        String text = dateField.getText().trim();
+        String error = null;
+        if (!text.isEmpty()) {
+            try {
+                DateInputUtil.parse(text);
+            } catch (InvalidDateException e) {
+                error = e.getMessage();
+            } catch (InputParseException ignored) {
+                // 아직 입력 중인 형식은 포커스를 벗어나거나 저장할 때 안내
+            }
+        }
+        showDateError(error);
+    }
+
+    // 포커스를 벗어날 때: 유효한 날짜면 yyyy-MM-dd로 자동 변환, 아니면 오류 안내
+    private void normalizeDateField() {
+        String text = dateField.getText().trim();
+        if (text.isEmpty()) {
+            showDateError(null);
+            return;
+        }
+        try {
+            String normalized = DateInputUtil.normalize(text);
+            if (!normalized.equals(text)) {
+                dateField.setText(normalized);
+            }
+            showDateError(null);
+        } catch (InputParseException e) {
+            showDateError(e.getMessage());
+        }
+    }
+
+    private void showDateError(String message) {
+        if (message == null) {
+            dateErrorLabel.setText(" ");
+            dateField.setBorder(defaultDateBorder);
+        } else {
+            dateErrorLabel.setText("⚠ " + message);
+            dateField.setBorder(BorderFactory.createLineBorder(Color.RED));
+        }
+    }
+
+    // 문서 변경 이벤트를 Runnable 하나로 받는 간단한 리스너
+    private static class SimpleDocListener implements DocumentListener {
+        private final Runnable action;
+
+        SimpleDocListener(Runnable action) {
+            this.action = action;
+        }
+
+        @Override
+        public void insertUpdate(DocumentEvent e) {
+            action.run();
+        }
+
+        @Override
+        public void removeUpdate(DocumentEvent e) {
+            action.run();
+        }
+
+        @Override
+        public void changedUpdate(DocumentEvent e) {
+            action.run();
+        }
+    }
+
+    // [저장] 직접 입력한 구독 정보를 DB에 저장 후 화면 갱신
+    private void saveSubscription() {
+        String name = nameField.getText().trim();
+        String dateText = dateField.getText().trim();
+        String amountText = amountField.getText().trim();
+
+        if (name.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "서비스명을 입력하세요.");
+            return;
+        }
+
+        // 20261231 → 2026-12-31 자동 변환, 2월 30일처럼 없는 날짜는 보정하지 않고 오류 안내
+        LocalDate date;
+        try {
+            date = DateInputUtil.parse(dateText);
+        } catch (InputParseException e) {
+            showDateError(e.getMessage());
+            JOptionPane.showMessageDialog(this, e.getMessage(), "날짜 오류", JOptionPane.WARNING_MESSAGE);
+            dateField.requestFocus();
+            return;
+        }
+
+        int amount;
+        try {
+            amount = Integer.parseInt(amountText.replace(",", ""));
+        } catch (NumberFormatException e) {
+            JOptionPane.showMessageDialog(this, "월 요금은 숫자로 입력하세요.");
+            return;
+        }
+
+        String cancelUrl = LLMParser.getCancelUrl(name);
+        SubscriptionDAO.insertSubscription(name, amount, date.toString(), cancelUrl);
+
+        loadDataFromDB();
+        clearForm();
+        JOptionPane.showMessageDialog(this, "구독 정보가 저장되었습니다.");
+    }
+
+    // [삭제] 표에서 선택한 줄을 DB와 화면에서 모두 삭제
+    private void deleteSubscription() {
+        int row = listTable.getSelectedRow();
+        if (row == -1) {
+            JOptionPane.showMessageDialog(this, "삭제할 줄을 먼저 선택하세요.");
+            return;
+        }
+
+        int answer = JOptionPane.showConfirmDialog(this, "선택한 구독을 삭제할까요?", "삭제 확인", JOptionPane.YES_NO_OPTION);
+        if (answer != JOptionPane.YES_OPTION) {
+            return;
+        }
+
+        // 서비스명+종료일이 같은 항목이 여러 개여도, 선택한 행의 고유 id로 그 1건만 삭제
+        int modelRow = listTable.convertRowIndexToModel(row);
+        if (modelRow < 0 || modelRow >= rowIds.size()) {
+            JOptionPane.showMessageDialog(this, "선택한 항목을 찾을 수 없습니다. 새로고침 후 다시 시도하세요.");
+            return;
+        }
+        SubscriptionDAO.deleteSubscriptionById(rowIds.get(modelRow));
+        loadDataFromDB();
+    }
+
+    // [새로 입력] 입력칸 초기화 및 표 선택 해제
+    private void clearForm() {
+        nameField.setText("");
+        dateField.setText("");
+        amountField.setText("");
+        listTable.clearSelection();
+    }
+
+    // [새로고침 / 1분 자동 타이머] DB 데이터와 오늘 기준 남은 일수를 다시 계산
+    private void refreshDays() {
+        loadDataFromDB();
+    }
+ // [탭 4] 사용자별 디스코드 웹훅 알림 설정 패널
+    private JPanel SettingsPanel() {
+        JPanel sp = new JPanel(new BorderLayout(10, 10));
+        sp.setBorder(BorderFactory.createEmptyBorder(16, 16, 16, 16));
+
+        JTextArea guide = new JTextArea(
+                "📱 스마트폰 푸시 알림 연동 방법 (디스코드 웹훅)\n"
+                + "1. 본인 디스코드 서버(혼자 쓰는 개인 서버 추천)에서 알림 받을 채널의 [톱니바퀴(채널 편집)] 클릭\n"
+                + "2. [연동] → [웹훅] → [새 웹훅] 생성 후 [웹훅 URL 복사] 클릭\n"
+                + "3. 아래 칸에 붙여넣고 [저장]을 누른 뒤 [테스트 알림 보내기]로 확인하세요.\n"
+                + "   (웹훅을 입력하지 않아도 윈도우 기본 알림과 팝업은 정상 작동합니다.)"
+        );
+        guide.setEditable(false);
+        guide.setOpaque(false);
+        guide.setLineWrap(true);
+        guide.setWrapStyleWord(true);
+
+        JTextField webhookField = new JTextField(DiscordWebhook.loadWebhookUrl(), 45);
+        JButton saveBtn = new JButton("저장");
+        JButton testBtn = new JButton("테스트 알림 보내기");
+
+        saveBtn.addActionListener(e -> {
+            try {
+                DiscordWebhook.saveWebhookUrl(webhookField.getText());
+                JOptionPane.showMessageDialog(this, "디스코드 웹훅 설정이 저장되었습니다.");
+            } catch (Exception ex) {
+                JOptionPane.showMessageDialog(this, "설정 저장 실패: " + ex.getMessage(), "오류", JOptionPane.ERROR_MESSAGE);
+            }
+        });
+
+        testBtn.addActionListener(e -> {
+            String url = webhookField.getText().trim();
+            testBtn.setEnabled(false);
+            testBtn.setText("전송 중...");
+            new Thread(() -> {
+                String result = DiscordWebhook.sendTestMessage(url);
+                SwingUtilities.invokeLater(() -> {
+                    testBtn.setEnabled(true);
+                    testBtn.setText("테스트 알림 보내기");
+                    JOptionPane.showMessageDialog(this, result, "테스트 결과", JOptionPane.INFORMATION_MESSAGE);
+                });
+            }).start();
+        });
+
+        JPanel inputPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
+        inputPanel.setBorder(BorderFactory.createTitledBorder("디스코드 웹훅 URL"));
+        inputPanel.add(webhookField);
+        inputPanel.add(saveBtn);
+        inputPanel.add(testBtn);
+
+        JPanel top = new JPanel(new BorderLayout(0, 12));
+        top.add(guide, BorderLayout.NORTH);
+        top.add(inputPanel, BorderLayout.CENTER);
+
+        sp.add(top, BorderLayout.NORTH);
+        return sp;
+    }
 }
-
