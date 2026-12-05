@@ -1,0 +1,21 @@
+피드백 수정
+
+적용 방법
+- `util` 패키지 새로 만들어 3개 파일 넣기
+- `api`, `database`, `gui` 파일은 덮어쓰기 (SubscriptionTextParser는 새 파일)
+
+변경 내용
+- 1~4번: AI 등록 파서 개선 (한글 금액, 날짜 표현, 금액/날짜 구분, 서비스명)
+- 5번: 없는 날짜는 오류 안내, 20261231은 자동 변환
+- 6번: id로 삭제해서 선택한 항목만 삭제
+- 8번: 월별 지출에 결제 예정일 표시
+- 7번: 이번에는 제외
+
+ 새로 추가
+- src/util (패키지 새로 만들기): DateInputUtil, InputParseException, InvalidDateException
+- src/api: SubscriptionTextParser
+
+덮어쓰기
+- src/api: LLMParser
+- src/database: SubscriptionDAO
+- src/gui: MainFrame
