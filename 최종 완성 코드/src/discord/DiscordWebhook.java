@@ -52,29 +52,43 @@ public class DiscordWebhook {
 
     // 결제 임박 알림 비동기 전송 (Notification.java에서 호출)
     public static void sendAlertAsync(String serviceName, String formattedPrice, String endDate, String cancelUrl) {
-        String webhookUrl = loadWebhookUrl();
-        if (webhookUrl.isEmpty()) {
-            return;
-        }
+    	String webhookUrl = loadWebhookUrl();
+    	if (webhookUrl.isEmpty()) {
+    	return;
+    	}
 
-        new Thread(() -> {
-            try {
-                String content = "🔔 **" + serviceName + "** 결제일(" + endDate + ") 임박!";
-                StringBuilder desc = new StringBuilder();
-                desc.append("• **서비스명:** ").append(serviceName).append("\n");
-                desc.append("• **결제 예정일:** ").append(endDate).append("\n");
-                desc.append("• **결제 예정 금액:** ").append(formattedPrice).append("원\n");
-                if (cancelUrl != null && !cancelUrl.isEmpty()) {
-                    desc.append("• **해지 안내:** [🔗 해지 페이지 바로가기](").append(cancelUrl).append(")");
-                }
+    	String safePrice = util.AmountFormatHelper.formatWithComma(formattedPrice);
 
-                sendEmbed(webhookUrl, content, "🔔 구독 결제/마감 임박 알림", desc.toString(), 15158332);
-                System.out.println("[디스코드 웹훅] 알림 전송 성공: " + serviceName);
-            } catch (Exception e) {
-                System.err.println("[디스코드 웹훅] 알림 전송 실패: " + e.getMessage());
-            }
-        }).start();
-    }
+    	new Thread(() -> {
+
+    	try {
+    	String content = "🔔 **" + serviceName + "** 결제일(" + endDate + ") 임박!";
+    	StringBuilder desc = new StringBuilder();
+    	
+    	desc.append("• **서비스명:** ").append(serviceName).append("\n");
+    	desc.append("• **결제 예정일:** ").append(endDate).append("\n");
+    	desc.append("• **결제 예정 금액:** ").append(safePrice).append("원\n");
+
+    	if (cancelUrl != null && !cancelUrl.isEmpty()) {
+
+    	desc.append("• **해지 안내:** [🔗 해지 페이지 바로가기](").append(cancelUrl).append(")");
+    	}
+
+
+
+    	sendEmbed(webhookUrl, content, "🔔 구독 결제/마감 임박 알림", desc.toString(), 15158332);
+
+    	System.out.println("[디스코드 웹훅] 알림 전송 성공: " + serviceName);
+
+    	} catch (Exception e) {
+
+    	System.err.println("[디스코드 웹훅] 알림 전송 실패: " + e.getMessage());
+
+    	}
+
+    	}).start();
+
+    	}
 
     // [알림 설정] 탭의 테스트 알림 전송용
     public static String sendTestMessage(String webhookUrl) {
