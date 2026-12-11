@@ -740,7 +740,7 @@ public class MainFrame extends JFrame {
                     String sentAt = item[0];
                     String serviceName = item[1];
                     String endDate = item[2];
-                    String price = item[3];
+                    String price = AmountFormatHelper.formatWithComma(item[3]);
                     String daysBefore = item[4] + "일 전";
                     String msg = item[5].replace("\n", " / ");
                     historyModel.addRow(new Object[]{sentAt, serviceName, endDate, price, daysBefore, msg});
@@ -763,10 +763,10 @@ public class MainFrame extends JFrame {
                     totalPaid += priceVal;
                     String daysBefore = item[4] + "일 전";
                     String statusLabel = "EXPIRED".equals(item[5]) ? "만료/결제완료" : "결제완료 후 삭제";
-                    archiveModel.addRow(new Object[]{archivedAt, serviceName, endDate, priceVal, daysBefore, statusLabel});
+                    archiveModel.addRow(new Object[]{archivedAt, serviceName, endDate, AmountFormatHelper.formatWithComma(priceVal), daysBefore, statusLabel}); 
                 }
                 if (!archived.isEmpty()) {
-                    archiveModel.addRow(new Object[]{"-", "과거 지출 합계", "-", totalPaid, "-", "-"});
+                	archiveModel.addRow(new Object[]{"-", "과거 지출 합계", "-", AmountFormatHelper.formatWithComma(totalPaid), "-", "-"});
                 }
             }
         });
