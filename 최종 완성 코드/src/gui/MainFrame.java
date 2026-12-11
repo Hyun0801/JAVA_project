@@ -5,6 +5,7 @@ import api.SubscriptionTextParser;
 import database.SubscriptionDAO;
 import discord.DiscordWebhook;
 import notification.Notification;
+import util.AmountFormatHelper;
 import util.DateInputUtil;
 import util.InputParseException;
 import util.InvalidDateException;
@@ -103,6 +104,8 @@ public class MainFrame extends JFrame {
             }
         });
 
+        AmountFormatHelper.attachCommaOnFocusLost(amountField);
+
         listTable.getSelectionModel().addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting()) {
                 int row = listTable.getSelectedRow();
@@ -110,7 +113,7 @@ public class MainFrame extends JFrame {
                     int modelRow = listTable.convertRowIndexToModel(row);
                     nameField.setText(listModel.getValueAt(modelRow, 0).toString());
                     dateField.setText(listModel.getValueAt(modelRow, 1).toString());
-                    amountField.setText(listModel.getValueAt(modelRow, 3).toString());
+                    amountField.setText(AmountFormatHelper.formatWithComma(listModel.getValueAt(modelRow, 3).toString()));
                     showDateError(null);
                     try {
                         int daysVal = Integer.parseInt(listModel.getValueAt(modelRow, 4).toString());
@@ -185,7 +188,15 @@ public class MainFrame extends JFrame {
                 String status = (sub.length > 7 && sub[7] != null) ? sub[7] : "이용 중";
 
                 int daysLeft = (int) ChronoUnit.DAYS.between(LocalDate.now(), LocalDate.parse(dateText));
-                listModel.addRow(new Object[]{name, dateText, daysLeft, amount, alertDays, paymentMethod, status});
+                listModel.addRow(new Object[]{
+                        name,
+                        dateText,
+                        daysLeft,
+                        AmountFormatHelper.formatWithComma(amount),
+                        alertDays,
+                        paymentMethod,
+                        status
+                });
                 rowIds.add(id);
             } catch (Exception e) {
                 System.err.println("잘못된 DB 행을 건너뜁니다: " + e.getMessage());
@@ -413,7 +424,7 @@ public class MainFrame extends JFrame {
                 LLMParser.DraftSubscription draft = outcome.draft;
                 JTextField editServiceField = new JTextField(draft.service, 20);
                 JTextField editDateField = new JTextField(draft.date, 14);
-                JTextField editPriceField = new JTextField(String.valueOf(draft.price), 12);
+                JTextField editPriceField = new JTextField(AmountFormatHelper.formatWithComma(draft.price), 12);
                 JSpinner editAlertSpinner = new JSpinner(new SpinnerNumberModel(3, 0, 31, 1));
 
                 JDialog dialog = new JDialog(this, "AI 해석 결과 확인 및 수정", true);
@@ -456,7 +467,7 @@ public class MainFrame extends JFrame {
 
                     int finalPrice;
                     try {
-                        finalPrice = Integer.parseInt(editPriceField.getText().replace(",", "").trim());
+                        finalPrice = Integer.parseInt(AmountFormatHelper.stripComma(editPriceField.getText()));
                         if (finalPrice < 0) throw new NumberFormatException();
                     } catch (NumberFormatException ex) {
                         JOptionPane.showMessageDialog(dialog, "월 요금은 0 이상의 숫자로 입력하세요.");
@@ -604,6 +615,30 @@ public class MainFrame extends JFrame {
         };
         spendTable = new JTable(spendModel);
         spendTable.getTableHeader().setReorderingAllowed(false);
+
+        spendTable.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                int row = spendTable.rowAtPoint(e.getPoint());
+                int col = spendTable.columnAtPoint(e.getPoint());
+                if (row >= 0 && col >= 0) {
+                    Object val = spendModel.getValueAt(row, col);
+                    if (val != null) {
+                        String fullText = val.toString();
+                        spendTable.setToolTipText(fullText);
+                        if (col == 1 && fullText.contains("(")) {
+                            JOptionPane.showMessageDialog(
+                                    MainFrame.this,
+                                    fullText,
+                                    "결제 예정일 전체 보기",
+                                    JOptionPane.INFORMATION_MESSAGE
+                            );
+                        }
+                    }
+                }
+            }
+        });
+
         sp.add(new JScrollPane(spendTable), BorderLayout.CENTER);
 
         return sp;
@@ -762,7 +797,7 @@ public class MainFrame extends JFrame {
 
             String name = listModel.getValueAt(r, 0).toString();
             String dateText = listModel.getValueAt(r, 1).toString();
-            int amount = Integer.parseInt(listModel.getValueAt(r, 3).toString());
+            int amount = Integer.parseInt(AmountFormatHelper.stripComma(listModel.getValueAt(r, 3).toString()));
             monthlyTotal += amount;
             activeCount++;
 
@@ -798,7 +833,7 @@ public class MainFrame extends JFrame {
     private void saveSubscription() {
         String name = nameField.getText().trim();
         String dateText = dateField.getText().trim();
-        String amountText = amountField.getText().trim();
+        String amountText = AmountFormatHelper.stripComma(amountField.getText());
         int alertDays = (Integer) alertDaysSpinner.getValue();
 
         if (name.isEmpty()) {
@@ -819,7 +854,7 @@ public class MainFrame extends JFrame {
 
         int amount;
         try {
-            amount = Integer.parseInt(amountText.replace(",", ""));
+            amount = Integer.parseInt(amountText);
             if (amount < 0) throw new NumberFormatException();
         } catch (NumberFormatException e) {
             JOptionPane.showMessageDialog(this, "월 요금은 0 이상의 숫자로 입력하세요.");
@@ -878,7 +913,7 @@ public class MainFrame extends JFrame {
 
         String newName = nameField.getText().trim();
         String dateText = dateField.getText().trim();
-        String amountText = amountField.getText().trim();
+        String amountText = AmountFormatHelper.stripComma(amountField.getText());
         int newAlertDays = (Integer) alertDaysSpinner.getValue();
 
         if (newName.isEmpty()) {
@@ -899,7 +934,7 @@ public class MainFrame extends JFrame {
 
         int newAmount;
         try {
-            newAmount = Integer.parseInt(amountText.replace(",", ""));
+            newAmount = Integer.parseInt(amountText);
             if (newAmount < 0) throw new NumberFormatException();
         } catch (NumberFormatException e) {
             JOptionPane.showMessageDialog(this, "월 요금은 0 이상의 숫자로 입력하세요.");
@@ -954,7 +989,7 @@ public class MainFrame extends JFrame {
 
         String name = listModel.getValueAt(modelRow, 0).toString();
         String date = listModel.getValueAt(modelRow, 1).toString();
-        String amount = listModel.getValueAt(modelRow, 3).toString();
+        String amount = AmountFormatHelper.stripComma(listModel.getValueAt(modelRow, 3).toString());
         String alertDays = listModel.getValueAt(modelRow, 4).toString();
         String paymentMethod = (listModel.getColumnCount() > 5 && listModel.getValueAt(modelRow, 5) != null)
                 ? listModel.getValueAt(modelRow, 5).toString()
@@ -982,7 +1017,7 @@ public class MainFrame extends JFrame {
         try {
             String name = lastDeletedSub[0];
             String date = lastDeletedSub[1];
-            int amount = Integer.parseInt(lastDeletedSub[2].replace(",", "").trim());
+            int amount = Integer.parseInt(AmountFormatHelper.stripComma(lastDeletedSub[2]));
             String cancelUrl = lastDeletedSub[3];
             int alertDays = Integer.parseInt(lastDeletedSub[4].trim());
             String paymentMethod = lastDeletedSub[5];
@@ -1104,7 +1139,7 @@ public class MainFrame extends JFrame {
         nameField.setText(service + " (" + plan + ")");
         Long price = getDefaultPlanPrice(service, plan);
         if (price != null) {
-            amountField.setText(String.valueOf(price));
+            amountField.setText(AmountFormatHelper.formatWithComma(price.intValue()));
         }
     }
 
