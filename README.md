@@ -82,4 +82,3 @@
 API_KEY=your_llm_api_key_here
 DISCORD_TOKEN=your_discord_bot_token_here
 DISCORD_CHANNEL_ID=optional_target_channel_id
-DISCORD_USER_ID=optional_target_user_id
